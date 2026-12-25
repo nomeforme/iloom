@@ -1,24 +1,25 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Gone, Turn, View } from '../types'
+import type { Turn, View } from '../types'
 import {
   EMPTY,
+  childrenOf,
+  close,
   find,
+  forget,
   grow,
   isEmpty,
-  leave,
   messagesFor,
-  missing,
   ownerOf,
   patch,
   patchTurn,
   pathTo,
   pointedAt,
-  prune,
-  rails,
   step,
   transcript,
+  under,
+  waiting,
   walk,
 } from './loom'
 
@@ -69,14 +70,14 @@ const toggle = ($: EngineInterface, half: keyof View) =>
 
 /** After a change of the tree: the status line, and no pane with no branch. */
 async function settle($: EngineInterface) {
-  const { branches } = await read($, loomAtom)
-  if (branches.length === 0) {
+  const open = walk(await read($, loomAtom))
+  if (open.length === 0) {
     $.ui.status(undefined)
     await $.ui.close({ id: PANE })
 
     return
   }
-  $.ui.status(`${branches.map(b => `~${b.id}`).join(' ')}`)
+  $.ui.status(open.map(w => `~${w.branch.id}`).join(' '))
 }
 
 async function ask($: EngineInterface, id: string, typed: string) {
@@ -87,12 +88,12 @@ async function ask($: EngineInterface, id: string, typed: string) {
     at = -1
     if (!b || b.turns.at(-1)?.status === 'running') return loom
     at = b.turns.length
-    const others = pointedAt(loom, q).filter(x => x !== id)
-    const carried = [...b.pending, ...others.map(x => transcript(loom, x))]
+    const carried = pointedAt(loom, q)
+      .filter(x => x !== id)
+      .map(x => transcript(loom, x))
 
     return patch(loom, id, x => ({
       ...x,
-      pending: [],
       turns: [...x.turns, { q, a: '', status: 'running', carried }],
     }))
   })
@@ -186,20 +187,9 @@ async function branch(
   else await focusActive($)
 }
 
-function stopUnder(loom: typeof EMPTY, id: string) {
-  for (const x of [id, ...walk(loom, id).map(w => w.branch.id)]) {
-    running.get(x)?.abort()
-    running.delete(x)
-  }
-}
-
-async function drop(
-  $: EngineInterface,
-  id: string,
-  why: Gone['why'] = 'dropped',
-) {
-  stopUnder(await read($, loomAtom), id)
-  await update($, loomAtom, loom => leave(loom, id, why))
+async function drop($: EngineInterface, id: string) {
+  for (const x of under(await read($, loomAtom), id)) running.get(x)?.abort()
+  await update($, loomAtom, loom => close(loom, id, 'dropped'))
   await settle($)
   await focusActive($)
 }
@@ -209,23 +199,21 @@ async function merge($: EngineInterface, id: string) {
   const loom = await read($, loomAtom)
   const b = find(loom, id)
   if (!b) return
-  const under = [b, ...walk(loom, id).map(w => w.branch)]
-  if (under.some(x => x.turns.at(-1)?.status === 'running')) {
+  const open = [b, ...walk(loom, id).map(w => w.branch)]
+  if (open.some(x => x.turns.at(-1)?.status === 'running')) {
     $.ui.toast(`~${id} is still answering`)
 
     return
   }
-  // Nothing was learned in it, so there is nothing to hand on.
-  if (isEmpty(loom, id)) return drop($, id, 'empty')
-  const text = transcript(loom, id)
-  if (b.parent) {
-    const parent = b.parent
-    await update($, loomAtom, l =>
-      patch(prune(l, id), parent, p => ({ ...p, pending: [...p.pending, text] })),
-    )
+  // A child is only marked: its parent's next question finds it. Main has to
+  // be told, unless there is nothing to tell.
+  if (b.parent || isEmpty(loom, id)) {
+    await update($, loomAtom, l => close(l, id, 'merged'))
   } else {
-    // Main has no note of its own, so this one names what main lost.
-    const lost = missing(loom, null)
+    // Main has no note of its own, so this one names what else it lost.
+    const lost = childrenOf(loom, null).filter(x => x.closed)
+    const told = [id, ...lost.map(x => x.id)]
+    const text = told.map(x => transcript(loom, x)).join('\n')
     const kept = await $.session.append({
       message: {
         type: 'user',
@@ -233,7 +221,7 @@ async function merge($: EngineInterface, id: string) {
         content: [
           {
             type: 'text',
-            text: `The person explored this in a side branch and has now merged it back. It is background on what they understand and care about, not a request.\n\n${text}${lost && `\n${lost}`}`,
+            text: `The person explored this in a side branch and has now merged it back. It is background on what they understand and care about, not a request.\n\n${text}`,
           },
         ],
         data: { id, about: clip(b.quote || b.turns[0]?.q || '', 80) },
@@ -244,14 +232,7 @@ async function merge($: EngineInterface, id: string) {
 
       return
     }
-    const named = new Set(
-      (loom.gone ?? []).filter(g => g.parent === null).map(g => g.id),
-    )
-    await update($, loomAtom, l => {
-      const rest = prune(l, id)
-
-      return { ...rest, gone: (rest.gone ?? []).filter(g => !named.has(g.id)) }
-    })
+    await update($, loomAtom, l => forget(close(l, id, 'merged'), told))
     $.ui.toast(`~${id} merged: Claude reads it with the next message`)
   }
   await settle($)
@@ -309,8 +290,9 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'loom' }, async ($, e) => {
-    const { branches } = await read($, loomAtom)
-    if (branches.length === 0) {
+    const loom = await read($, loomAtom)
+    const tops = childrenOf(loom, null).filter(b => !b.closed)
+    if (tops.length === 0) {
       return {
         text: 'No side threads. Highlight some text, then press alt+j or type /b <question>.',
         isTextDisplayOnly: true,
@@ -319,12 +301,8 @@ export const register: Register = on => {
     const verb = e.args.trim()
     if (verb === 'merge' || verb === 'drop') {
       // Empty ones go first, so the first real merge can name them.
-      const loom = await read($, loomAtom)
-      const tops = branches.filter(x => x.parent === null)
-      for (const b of [
-        ...tops.filter(x => isEmpty(loom, x.id)),
-        ...tops.filter(x => !isEmpty(loom, x.id)),
-      ]) {
+      const rank = (id: string) => (isEmpty(loom, id) ? 0 : 1)
+      for (const b of tops.sort((x, y) => rank(x.id) - rank(y.id))) {
         await (verb === 'merge' ? merge($, b.id) : drop($, b.id))
       }
     } else {
@@ -425,7 +403,7 @@ export const register: Register = on => {
 
     // Only the text scrolls beside it, so the tree shows what fits, around the
     // active branch; by itself it scrolls.
-    const lines = rails(loom)
+    const lines = walk(loom)
     const bodyRows = Math.max(4, e.props.scroll.bodyRows - 5)
     const fits = isSplit ? bodyRows - 2 : Math.floor(bodyRows / 3)
     const room = isTreeAlone ? lines.length : Math.max(3, fits)
@@ -444,9 +422,10 @@ export const register: Register = on => {
           const isActive = b.id === loom.active
           const last = b.turns.at(-1)
           const about = b.quote || b.turns[0]?.q || 'from here'
+          const merged = waiting(loom, b)
           const mark =
             (last?.status === 'running' ? ' …' : '') +
-            (b.pending.length ? ` ⤶${b.pending.length}` : '')
+            (merged ? ` ⤶${merged}` : '')
 
           // One row a node, however deep: the rail gives way first, then the label.
           const cols = treeWide - 3
@@ -477,8 +456,9 @@ export const register: Register = on => {
         overflowY="scroll"
         paddingRight={isSplit ? treeWide + 1 : 2}
       >
-        {walk(loom).map(({ branch: b, depth }, i) => {
+        {lines.map(({ branch: b, depth }, i) => {
           const isActive = b.id === loom.active
+          const merged = waiting(loom, b)
           const turns = isActive ? b.turns : b.turns.slice(-1)
           const indent = Math.min(depth, 6) * 2
           const across = Math.max(4, textWide - 2 - indent)
@@ -511,15 +491,15 @@ export const register: Register = on => {
                   )}
                 </Box>
               ))}
-              {b.pending.length > 0 && (
-                <Text dimColor>{`  ⤶ ${b.pending.length} merged in`}</Text>
+              {merged > 0 && (
+                <Text dimColor>{`  ⤶ ${merged} merged in`}</Text>
               )}
             </Box>
           )
         })}
         {/* Above the prompt the pane is as tall as its text: not under the tree. */}
         {isSplit && e.props.placement === 'inline' && (
-          <Box height={Math.max(0, shown.length + 1 - loom.branches.length * 3)} />
+          <Box height={Math.max(0, shown.length + 1 - lines.length * 3)} />
         )}
       </Box>
     )

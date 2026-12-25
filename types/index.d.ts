@@ -2,7 +2,7 @@ export type Turn = {
   q: string
   a: string
   status: 'running' | 'done' | 'failed'
-  /** Text of other branches carried into this question (`~b`, merged children). */
+  /** What the branches this question points at (`~b`) said when it was asked. */
   carried: string[]
 }
 
@@ -15,16 +15,10 @@ export type Branch = {
   forkedAt: number
   quote: string
   turns: Turn[]
-  /** Children merged in, waiting to ride on the next question. */
-  pending: string[]
-}
-
-/** A branch that went without its words being passed on. */
-export type Gone = {
-  id: string
-  /** The nearest branch still there; null for the main conversation. */
-  parent: string | null
-  why: 'dropped' | 'empty'
+  /** Closed branches stay, unseen, until main has been told of them. */
+  closed?: 'merged' | 'dropped'
+  /** How many of the parent's turns existed when it closed. */
+  closedAt?: number
 }
 
 export type Loom = {
@@ -33,8 +27,6 @@ export type Loom = {
   active: string | null
   /** How many branches were ever made: ids are not reused in a session. */
   made: number
-  /** Waiting to be named, once, in the note of whatever they grew from. */
-  gone?: Gone[]
 }
 
 /** Which halves of the pane are unfolded. */

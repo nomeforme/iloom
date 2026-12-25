@@ -72,7 +72,7 @@ It uses the Claude Code login you already have. Highlighting needs the fullscree
 
 iloom is a Claude Code plugin made of one hooks module, with no dependencies.
 
-- [`hooks/loom.ts`](hooks/loom.ts) is the tree as plain data: growing, pruning, what a branch sends, and what a merge says. The one-sentence style is the `RULES` text.
+- [`hooks/loom.ts`](hooks/loom.ts) is the tree as plain data: growing, closing, what a branch sends, and what a merge says. The one-sentence style is the `RULES` text.
 - [`hooks/register.tsx`](hooks/register.tsx) connects it to Claude Code: keys, commands, the pane and streaming.
 
 To work on it, clone the repo and run `bin/iloom`, which starts `claude` with this folder loaded and takes any `claude` flag.

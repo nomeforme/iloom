@@ -1,6 +1,6 @@
 {
   "name": "iloom",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Highlight any part of a reply and branch into parallel one-sentence side threads, then merge them back",
   "license": "MIT",
   "types": "./types/index.d.ts"

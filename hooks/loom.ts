@@ -1,5 +1,5 @@
 // The tree itself: plain data in, plain data out. No `$` here.
-import type { Branch, Gone, Loom, Turn } from '../types'
+import type { Branch, Loom, Turn } from '../types'
 
 export const EMPTY: Loom = { branches: [], active: null, made: 0 }
 
@@ -14,16 +14,32 @@ export const find = (loom: Loom, id: string | null): Branch | undefined =>
 export const childrenOf = (loom: Loom, id: string | null): Branch[] =>
   loom.branches.filter(b => b.parent === id)
 
-/** Depth-first, the order the pane draws and the arrows walk. */
+/**
+ * The open branches, depth-first: the order the pane draws and the arrows
+ * walk. Each has the rail `tree` would print before it.
+ */
 export const walk = (
   loom: Loom,
   parent: string | null = null,
   depth = 0,
-): { branch: Branch; depth: number }[] =>
-  childrenOf(loom, parent).flatMap(branch => [
-    { branch, depth },
-    ...walk(loom, branch.id, depth + 1),
-  ])
+  before = '',
+): { branch: Branch; depth: number; rail: string }[] =>
+  childrenOf(loom, parent)
+    .filter(b => !b.closed)
+    .flatMap((branch, i, all) => {
+      const isLast = i === all.length - 1
+
+      return [
+        { branch, depth, rail: before + (isLast ? '└─ ' : '├─ ') },
+        ...walk(loom, branch.id, depth + 1, before + (isLast ? '   ' : '│  ')),
+      ]
+    })
+
+/** A branch and all that ever grew under it, closed or not. */
+export const under = (loom: Loom, id: string): string[] => [
+  id,
+  ...childrenOf(loom, id).flatMap(c => under(loom, c.id)),
+]
 
 export const patch = (
   loom: Loom,
@@ -57,84 +73,40 @@ export const grow = (
     ...loom,
     branches: [
       ...loom.branches,
-      { id, parent, forkedAt, quote, turns: [], pending: [] },
+      { id, parent, forkedAt, quote, turns: [] },
     ],
     active: id,
     made: loom.made + 1,
   }
 }
 
-const under = (loom: Loom, id: string): string[] => [
-  id,
-  ...walk(loom, id).map(w => w.branch.id),
-]
-
-/** Nothing was answered in it, under it, or merged into it. */
+/** Nothing was answered in it, nor in anything under it that was kept. */
 export const isEmpty = (loom: Loom, id: string): boolean =>
-  under(loom, id).every(x => {
-    const b = find(loom, x)
+  !find(loom, id)?.turns.some(t => t.status === 'done') &&
+  childrenOf(loom, id).every(c => c.closed === 'dropped' || isEmpty(loom, c.id))
 
-    return !b || (b.pending.length === 0 && !b.turns.some(t => t.status === 'done'))
-  })
-
-/** Takes a branch off as `prune` does, and remembers that it was there. */
-export const leave = (loom: Loom, id: string, why: Gone['why']): Loom => {
-  const b = find(loom, id)
-  if (!b) return loom
-  const ids = under(loom, id)
-  const left = [
-    ...ids.map(x => ({ id: x, parent: b.parent, why })),
-    // What it had lost itself is now its parent's to name.
-    ...(loom.gone ?? [])
-      .filter(g => g.parent !== null && ids.includes(g.parent))
-      .map(g => ({ ...g, parent: b.parent })),
-  ]
-  const rest = prune(loom, id)
-
-  return { ...rest, gone: [...(rest.gone ?? []), ...left] }
-}
-
-/** `Not passed on: ~g (empty), ~h (dropped)`, or nothing. */
-export const missing = (loom: Loom, parent: string | null): string => {
-  const left = (loom.gone ?? []).filter(g => g.parent === parent)
-  // Live branches with nothing in them are left out of a branch's note too.
-  const empty =
-    parent === null
-      ? []
-      : childrenOf(loom, parent)
-          .filter(c => isEmpty(loom, c.id))
-          .flatMap(c => [
-            ...under(loom, c.id).map(id => ({ id, why: 'empty' })),
-            ...(loom.gone ?? []).filter(
-              g => g.parent !== null && under(loom, c.id).includes(g.parent),
-            ),
-          ])
-  const all = [...left, ...empty].sort(
-    (a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1),
-  )
-
-  return all.length === 0
-    ? ''
-    : `Not passed on: ${all.map(g => `~${g.id} (${g.why})`).join(', ')}`
-}
-
-/** Takes a branch and everything under it off the loom. */
-export const prune = (from: Loom, id: string): Loom => {
-  const gone = new Set(under(from, id))
-  const loom = {
-    ...from,
-    gone: (from.gone ?? []).filter(g => g.parent === null || !gone.has(g.parent)),
-  }
-  const order = walk(loom).map(w => w.branch.id)
-  const branches = loom.branches.filter(b => !gone.has(b.id))
-  if (loom.active === null || !gone.has(loom.active)) {
-    return { ...loom, branches }
-  }
+/** Closes a branch; the parent, or else a neighbour, becomes the active one. */
+export const close = (
+  loom: Loom,
+  id: string,
+  closed: 'merged' | 'dropped',
+): Loom => {
   const parent = find(loom, id)?.parent ?? null
-  const rest = order.filter(x => !gone.has(x))
-  const before = order.slice(0, order.indexOf(id)).filter(x => !gone.has(x))
+  const closedAt = find(loom, parent)?.turns.length ?? 0
+  const next = patch(loom, id, b => ({ ...b, closed, closedAt }))
+  const left = walk(next).map(w => w.branch.id)
+  if (loom.active !== null && left.includes(loom.active)) return next
+  const order = walk(loom).map(w => w.branch.id)
+  const before = order.slice(0, order.indexOf(id))
 
-  return { ...loom, branches, active: parent ?? before.at(-1) ?? rest[0] ?? null }
+  return { ...next, active: parent ?? before.at(-1) ?? left[0] ?? null }
+}
+
+/** Takes branches, and all under them, off for good. */
+export const forget = (loom: Loom, ids: string[]): Loom => {
+  const gone = new Set(ids.flatMap(id => under(loom, id)))
+
+  return { ...loom, branches: loom.branches.filter(b => !gone.has(b.id)) }
 }
 
 export const step = (loom: Loom, by: 1 | -1): Loom => {
@@ -155,51 +127,69 @@ export const ownerOf = (loom: Loom, selected: string): string | null => {
   const active = find(loom, loom.active)
   if (active && holds(active)) return active.id
 
-  return loom.branches.find(holds)?.id ?? null
+  return walk(loom).find(w => holds(w.branch))?.branch.id ?? null
 }
 
 const indent = (text: string) => text.replace(/^(?=.)/gm, '    ')
 
 /**
- * A branch in words, its live children included. Whatever another branch
- * brought in is indented and closed by name, so it is plain where it ends and
- * this one goes on.
+ * A branch in words, word for word. Whatever grew from it is indented where it
+ * came back and closed by name, so it is plain where that ends and this goes
+ * on; one that was dropped, or had nothing in it, is only named.
  */
 export const transcript = (loom: Loom, id: string): string => {
   const b = find(loom, id)
   if (!b) return ''
+  const children = childrenOf(loom, id)
+  if (b.closed === 'dropped') {
+    return `Not passed on: ${under(loom, id).map(x => `~${x}`).join(', ')} (dropped)`
+  }
+  if (isEmpty(loom, id)) {
+    return [
+      `Not passed on: ~${id} (empty)`,
+      ...children.map(c => transcript(loom, c.id)),
+    ].join('\n')
+  }
+  // Those still open come back now, after the last turn.
+  const cameBack = (at: number) =>
+    children
+      .filter(c => (c.closedAt ?? b.turns.length) === at)
+      .map(c => indent(transcript(loom, c.id)))
 
   return [
     `Side branch ~${b.id} (off ${b.parent ? `~${b.parent}` : 'main'})`,
     b.quote && `On the passage: "${b.quote}"`,
-    ...b.turns
-      .filter(t => t.status === 'done')
-      .flatMap(t => [...t.carried.map(indent), `Q: ${t.q}`, `A: ${t.a}`]),
-    ...b.pending.map(indent),
-    ...childrenOf(loom, id)
-      .filter(c => !isEmpty(loom, c.id))
-      .map(c => indent(transcript(loom, c.id))),
-    missing(loom, id),
+    ...b.turns.flatMap((t, i) => [
+      ...cameBack(i),
+      ...(t.status === 'done'
+        ? [...t.carried.map(indent), `Q: ${t.q}`, `A: ${t.a}`]
+        : []),
+    ]),
+    ...cameBack(b.turns.length),
     `End of ~${b.id}`,
   ]
     .filter(Boolean)
     .join('\n')
 }
 
-/** The tree as `tree` prints it: each branch with the rails before it. */
-export const rails = (
-  loom: Loom,
-  parent: string | null = null,
-  before = '',
-): { branch: Branch; rail: string }[] =>
-  childrenOf(loom, parent).flatMap((branch, i, all) => {
-    const isLast = i === all.length - 1
+/** Children merged into a branch between two of its turns, both included. */
+const mergedIn = (loom: Loom, id: string, from: number, to: number) =>
+  childrenOf(loom, id).filter(
+    c =>
+      c.closed === 'merged' &&
+      c.closedAt! >= from &&
+      c.closedAt! <= to &&
+      !isEmpty(loom, c.id),
+  )
 
-    return [
-      { branch, rail: `${before}${isLast ? '└─ ' : '├─ '}` },
-      ...rails(loom, branch.id, `${before}${isLast ? '   ' : '│  '}`),
-    ]
-  })
+/** How many merged children no answer in the branch has taken in yet. */
+export const waiting = (loom: Loom, b: Branch): number =>
+  mergedIn(
+    loom,
+    b.id,
+    b.turns.findLastIndex(t => t.status === 'done') + 1,
+    b.turns.length,
+  ).length
 
 /** From main down to a branch: `main › ~a › ~d`. */
 export const pathTo = (loom: Loom, id: string | null): string => {
@@ -209,11 +199,12 @@ export const pathTo = (loom: Loom, id: string | null): string => {
   return ['main', ...steps].join(' › ')
 }
 
-/** The live branches a text points at as `~a`; a path such as `~/x` is none. */
+/** The open branches a text points at as `~a`; a path such as `~/x` is none. */
 export const pointedAt = (loom: Loom, text: string): string[] => {
+  const open = walk(loom).map(w => w.branch.id)
   const ids = [...text.matchAll(/(?<![\w/~])~([a-z]{1,2})(?![\w/])/g)]
     .map(m => m[1]!)
-    .filter(id => find(loom, id))
+    .filter(id => open.includes(id))
 
   return [...new Set(ids)]
 }
@@ -241,21 +232,27 @@ export const messagesFor = (loom: Loom, id: string): Message[] => {
   line.forEach((b, depth) => {
     const next = line[depth + 1]
     const turns = next ? b.turns.slice(0, next.forkedAt) : b.turns
-    // An ancestor's unanswered turn has no reply to stand on; it is left out.
-    const kept = turns.filter(
-      (t, i) => t.status === 'done' || (!next && i === turns.length - 1),
-    )
     // A quote rides on its branch's first question.
-    const opening =
+    let opening =
       b.quote && `${depth ? 'Branching again, on' : 'On'} this passage:\n"""\n${b.quote}\n"""`
-    kept.forEach((t, i) => {
+    let from = 0
+    turns.forEach((t, i) => {
+      // An unanswered turn has no reply to stand on. It is left out, and what
+      // it was bringing in rides on the next one.
+      if (t.status !== 'done' && (next || i < turns.length - 1)) return
+      const brought = [
+        ...mergedIn(loom, b.id, from, i).map(c => transcript(loom, c.id)),
+        ...turns.slice(from, i + 1).flatMap(x => x.carried),
+      ]
       say(
         'user',
-        [out.length === 0 && RULES, i === 0 && opening, ...t.carried, t.q]
+        [out.length === 0 && RULES, opening, ...brought, t.q]
           .filter(Boolean)
           .join('\n\n'),
       )
       if (t.status === 'done') say('assistant', t.a)
+      opening = ''
+      from = i + 1
     })
   })
 

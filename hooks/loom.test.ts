@@ -1,6 +1,21 @@
 import { expect, test } from 'claude-code/testing'
 
-import { EMPTY, find, grow, isEmpty, leave, messagesFor, missing, ownerOf, patch, pathTo, pointedAt, prune, rails, transcript } from './loom'
+import {
+  EMPTY,
+  close,
+  find,
+  forget,
+  grow,
+  isEmpty,
+  messagesFor,
+  ownerOf,
+  patch,
+  pathTo,
+  pointedAt,
+  transcript,
+  waiting,
+  walk,
+} from './loom'
 import type { Loom, Turn } from '../types'
 
 const done = (q: string, a: string): Turn => ({ q, a, status: 'done', carried: [] })
@@ -31,11 +46,13 @@ test('a failed turn never breaks the alternation of roles', async () => {
   expect(messagesFor(loom, 'a').map(m => m.role)).toEqual(['user'])
 })
 
-test('pruning takes the subtree and lands on the parent', async () => {
-  const loom = prune({ ...tree(), active: 'b' }, 'b')
+test('closing takes the subtree out of sight and lands on the parent', async () => {
+  const loom = close({ ...tree(), active: 'b' }, 'b', 'dropped')
   expect(loom.active).toBe('a')
-  expect(prune(loom, 'a').branches.length).toBe(0)
-  expect(prune(loom, 'a').active).toBe(null)
+  expect(walk(close(loom, 'a', 'merged')).length).toBe(0)
+  expect(close(loom, 'a', 'merged').active).toBe(null)
+  expect(pointedAt(loom, '~a ~b')).toEqual(['a'])
+  expect(forget(loom, ['a']).branches.length).toBe(0)
 })
 
 test('selections find their branch, references only live ones', async () => {
@@ -48,9 +65,9 @@ test('selections find their branch, references only live ones', async () => {
 })
 
 test('a merged child is indented and closed before its parent goes on', async () => {
-  let loom = grow(EMPTY, null, '')
-  const child = 'Side branch ~b (off ~a)\nQ: inner\nA: yes\nEnd of ~b'
-  loom = add(loom, 'a', done('first', '1'), { ...done('after', '2'), carried: [child] })
+  let loom = add(grow(EMPTY, null, ''), 'a', done('first', '1'))
+  loom = add(grow(loom, 'a', ''), 'b', done('inner', 'yes'))
+  loom = add(close(loom, 'b', 'merged'), 'a', done('after', '2'))
   expect(transcript(loom, 'a')).toBe(
     [
       'Side branch ~a (off main)',
@@ -70,7 +87,7 @@ test('a merged child is indented and closed before its parent goes on', async ()
 test('the tree draws its rails and names the path', async () => {
   let loom = grow(grow(grow(EMPTY, null, ''), 'a', ''), 'b', '')
   loom = grow(grow(loom, 'a', ''), null, '')
-  expect(rails(loom).map(r => `${r.rail}${r.branch.id}`)).toEqual([
+  expect(walk(loom).map(r => `${r.rail}${r.branch.id}`)).toEqual([
     '├─ a',
     '│  ├─ b',
     '│  │  └─ c',
@@ -82,28 +99,41 @@ test('the tree draws its rails and names the path', async () => {
 
 test('empty and dropped branches are named, not written out', async () => {
   let loom = add(grow(EMPTY, null, ''), 'a', done('q', 'yes'))
-  loom = grow(grow(loom, 'a', 'secret'), 'b', '')
-  loom = leave(loom, 'b', 'dropped')
+  loom = add(grow(loom, 'a', 'hidden'), 'b', done('hidden', 'hidden'))
+  loom = close(grow(loom, 'b', ''), 'b', 'dropped')
   loom = grow(loom, 'a', 'untouched')
   expect(transcript(loom, 'a')).toBe(
     [
       'Side branch ~a (off main)',
       'Q: q',
       'A: yes',
-      'Not passed on: ~b (dropped), ~c (dropped), ~d (empty)',
+      '    Not passed on: ~b, ~c (dropped)',
+      '    Not passed on: ~d (empty)',
       'End of ~a',
     ].join('\n'),
   )
-  expect(prune(loom, 'a').gone).toEqual([])
-  // Dropping the parent hands the names on to main.
-  expect(missing(leave(loom, 'a', 'dropped'), null)).toBe(
-    'Not passed on: ~a (dropped), ~b (dropped), ~c (dropped), ~d (dropped)',
-  )
 })
 
-test('a branch holding only a merged child is not empty', async () => {
+test('a merged child outlives a question that failed', async () => {
   let loom = grow(EMPTY, null, '')
   expect(isEmpty(loom, 'a')).toBe(true)
-  loom = patch(loom, 'a', b => ({ ...b, pending: ['Side branch ~b'] }))
+  loom = add(grow(loom, 'a', ''), 'b', done('inner', 'kept'))
+  loom = close(loom, 'b', 'merged')
+  loom = add(loom, 'a', { ...open('q1'), status: 'failed', a: '(cut)' })
   expect(isEmpty(loom, 'a')).toBe(false)
+  expect(waiting(loom, find(loom, 'a')!)).toBe(1)
+  expect(transcript(loom, 'a').includes('A: kept')).toBe(true)
+
+  // The retry brings it, once, and so does every question after.
+  const count = (l: Loom) => JSON.stringify(messagesFor(l, 'a')).split('A: kept').length - 1
+  expect(count(add(loom, 'a', open('q2')))).toBe(1)
+  loom = add(loom, 'a', done('q2', 'a2'))
+  expect(waiting(loom, find(loom, 'a')!)).toBe(0)
+  expect(count(add(loom, 'a', open('q3')))).toBe(1)
+})
+
+test('what a failed question pointed at rides on the next', async () => {
+  let loom = grow(EMPTY, null, '')
+  loom = add(loom, 'a', { ...open('see ~z'), status: 'failed', carried: ['Z said'] }, open('again'))
+  expect(JSON.stringify(messagesFor(loom, 'a')).includes('Z said')).toBe(true)
 })
