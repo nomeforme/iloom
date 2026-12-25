@@ -81,3 +81,7 @@ To work on it, clone the repo and run `bin/iloom`, which starts `claude` with th
 claude plugin test .
 claude plugin validate .
 ```
+
+## License
+
+[MIT](LICENSE)
