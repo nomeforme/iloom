@@ -1,0 +1,5 @@
+{
+  "name": "iloom",
+  "owner": { "name": "nomeforme" },
+  "plugins": [{ "name": "iloom", "source": "./" }]
+}

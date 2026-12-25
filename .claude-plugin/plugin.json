@@ -1,0 +1,6 @@
+{
+  "name": "iloom",
+  "version": "0.1.0",
+  "description": "Highlight any part of a reply and branch into parallel one-sentence side threads, then merge them back",
+  "types": "./types/index.d.ts"
+}

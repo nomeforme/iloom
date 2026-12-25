@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Claude Code, your login and your flags, with the iloom mod loaded.
+exec claude --plugin-dir "$(dirname "$(dirname "$(readlink -f "$0")")")" "$@"
