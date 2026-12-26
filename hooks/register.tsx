@@ -15,6 +15,7 @@ import {
   patch,
   patchTurn,
   pathTo,
+  placeOf,
   pointedAt,
   step,
   transcript,
@@ -32,6 +33,8 @@ const OPEN: View = { tree: true, text: true }
 const viewAtom = atom({ plugin: 'iloom', key: 'view' } as const, OPEN, {
   shape: 'view-1',
 })
+
+const briefAtom = atom({ plugin: 'iloom', key: 'brief' } as const, true)
 
 // One per question in flight, so dropping a branch stops paying for it.
 const running = new Map<string, AbortController>()
@@ -65,8 +68,23 @@ async function focusActive($: EngineInterface) {
   await $.ui.scroll({ in: PANE, to: { key: `card-${b.id}` } })
 }
 
-const toggle = ($: EngineInterface, half: keyof View) =>
-  update($, viewAtom, view => ({ ...view, [half]: !view[half] }))
+/** Folding while in focus only leaves it. */
+const toggle = ($: EngineInterface, half: 'tree' | 'text') =>
+  update($, viewAtom, view =>
+    view.focus ? { ...view, focus: false } : { ...view, [half]: !view[half] },
+  )
+
+/** The active branch alone, without tree or neighbours; and back. */
+async function toggleFocus($: EngineInterface) {
+  await update($, viewAtom, view => ({ ...view, focus: !view.focus }))
+  await focusActive($)
+}
+
+/** Kept in the store as well, so it holds in later sessions too. */
+async function toggleBrief($: EngineInterface) {
+  await update($, briefAtom, brief => !brief)
+  await $.store.set('brief', await read($, briefAtom))
+}
 
 /** After a change of the tree: the status line, and no pane with no branch. */
 async function settle($: EngineInterface) {
@@ -113,7 +131,11 @@ async function ask($: EngineInterface, id: string, typed: string) {
   }
 
   try {
-    const prompt = messagesFor(await read($, loomAtom), id)
+    const prompt = messagesFor(
+      await read($, loomAtom),
+      id,
+      await read($, briefAtom),
+    )
     // `from: {}` is the main conversation as last sent, whole, off its cache.
     const reply = $.model.stream({ from: {}, prompt }, { signal: stop.signal })
     let text = ''
@@ -253,6 +275,8 @@ export const register: Register = on => {
       argumentHint: '[merge|drop]',
       immediate: true,
     })
+    const brief = (await $.store.get('brief')) !== false
+    await update($, briefAtom, () => brief)
     // A reload of the mod cuts what was streaming.
     await update($, loomAtom, loom => ({
       ...loom,
@@ -343,6 +367,18 @@ export const register: Register = on => {
     },
   )
 
+  on('ui.key', { component: 'Pane', requestId: PANE, key: 's', meta: true }, async $ => {
+    await toggleFocus($)
+
+    return {}
+  })
+
+  on('ui.key', { component: 'Pane', requestId: PANE, key: 'v', meta: true }, async $ => {
+    await toggleBrief($)
+
+    return {}
+  })
+
   on(
     'ui.key',
     { component: 'Pane', requestId: PANE, key: ['up', 'down'] },
@@ -381,29 +417,45 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
     const loom = await read($, loomAtom)
     const view = await read($, viewAtom)
+    const brief = await read($, briefAtom)
     const wide = e.props.bodyColumns
     const active = find(loom, loom.active)
     const pick = async (id: string) => {
       await update($, loomAtom, l => ({ ...l, active: id }))
       await focusActive($)
     }
-    const fold = async (half: keyof View) => {
+    const fold = async (half: 'tree' | 'text') => {
       await toggle($, half)
       await focusActive($)
     }
 
     // The tree has a column of its own right of the text. In a pane too slim
     // for two, or with the text folded, it has the whole width.
-    const isSplit = view.tree && view.text && wide >= 44
+    const isFocus = view.focus === true && active !== undefined
+    const isSplit = !isFocus && view.tree && view.text && wide >= 44
     const treeWide = isSplit
       ? Math.min(38, Math.max(22, Math.floor(wide * 0.34)))
       : wide
     const textWide = isSplit ? wide - treeWide : wide
-    const isTreeAlone = view.tree && !view.text
+    const isTreeAlone = !isFocus && view.tree && !view.text
+    const cards = isFocus
+      ? [{ branch: active, depth: 0 }]
+      : walk(loom)
 
     // Only the text scrolls beside it, so the tree shows what fits, around the
     // active branch; by itself it scrolls.
     const lines = walk(loom)
+    // As many of the other keys as fit after the three in the footer.
+    let hints = ''
+    for (const hint of [
+      view.focus ? '' : 'alt+s solo',
+      'alt+j branch',
+      '↑↓ switch',
+    ]) {
+      if (hint && 45 + hints.length + hint.length + 3 <= wide) {
+        hints += `${hints && ' '}· ${hint}`
+      }
+    }
     const bodyRows = Math.max(4, e.props.scroll.bodyRows - 5)
     const fits = isSplit ? bodyRows - 2 : Math.floor(bodyRows / 3)
     const room = isTreeAlone ? lines.length : Math.max(3, fits)
@@ -436,11 +488,15 @@ export const register: Register = on => {
           return (
             <Button key={`node-${b.id}`} plain onPress={() => pick(b.id)}>
               <Text dimColor>{drawn}</Text>
-              <Text color={isActive ? 'claude' : 'text'} bold={isActive}>
-                {isActive ? '●' : '○'} ~{b.id}
+              <Text
+                color={isActive ? 'claude' : 'text'}
+                bold={isActive}
+                inverse={isActive}
+              >
+                {isActive ? '●' : '○'} ~{b.id}{' '}
               </Text>
-              <Text dimColor>
-                {left >= 4 ? ` ${clip(about, left)}` : ''}
+              <Text dimColor={!isActive} inverse={isActive}>
+                {left >= 4 ? clip(about, left) : ''}
               </Text>
               <Text color="claude">{mark}</Text>
             </Button>
@@ -456,12 +512,16 @@ export const register: Register = on => {
         overflowY="scroll"
         paddingRight={isSplit ? treeWide + 1 : 2}
       >
-        {lines.map(({ branch: b, depth }, i) => {
+        {cards.map(({ branch: b, depth }, i) => {
           const isActive = b.id === loom.active
           const merged = waiting(loom, b)
           const turns = isActive ? b.turns : b.turns.slice(-1)
           const indent = Math.min(depth, 6) * 2
           const across = Math.max(4, textWide - 2 - indent)
+          // The title is one row; solo has space for the rest of it below.
+          const about = b.quote.replace(/\s+/g, ' ').trim()
+          const title = clip(about, Math.max(12, across - b.id.length - 7))
+          const isCut = title !== about
 
           return (
             <Box key={`card-${b.id}`} flexDirection="column" marginLeft={indent}>
@@ -470,18 +530,28 @@ export const register: Register = on => {
                 <Text dimColor>{(depth ? '╌' : '─').repeat(across)}</Text>
               )}
               <Button key={`pick-${b.id}`} plain onPress={() => pick(b.id)}>
-                <Text color={isActive ? 'claude' : 'inactive'} bold={isActive}>
+                <Text
+                  color={isActive ? 'claude' : 'inactive'}
+                  bold={isActive}
+                  inverse={isActive}
+                >
                   {isActive ? '●' : '○'} ~{b.id}{' '}
                 </Text>
-                <Text dimColor italic>
-                  {b.quote
-                    ? `“${clip(b.quote, Math.max(12, across - 10))}”`
-                    : 'from here'}
+                <Text dimColor={!isActive} italic={!isActive} inverse={isActive}>
+                  {b.quote ? `“${title}”` : 'from here'}
                 </Text>
               </Button>
+              {isFocus && isCut && (
+                <Box marginLeft={2}>
+                  <Text dimColor italic>{`…${about.slice(title.length - 1)}`}</Text>
+                </Box>
+              )}
               {turns.map(t => (
                 <Box flexDirection="column" marginLeft={2}>
-                  <Text dimColor>{`> ${t.q}`}</Text>
+                  <Text color="claude">
+                    <Text bold>{'>'}</Text>
+                    {` ${t.q}`}
+                  </Text>
                   {t.status === 'failed' ? (
                     <Text color="error">{t.a}</Text>
                   ) : t.a ? (
@@ -506,26 +576,40 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        <Box justifyContent="space-between">
-          <Button key="fold-text" plain onPress={() => fold('text')}>
-            <Text bold>{view.text ? '▾' : '▸'} text</Text>
-            <Text dimColor> alt+l</Text>
-          </Button>
-          <Text color="claude" wrap="truncate-start">
-            {pathTo(loom, loom.active)}
-          </Text>
-          <Button key="fold-tree" plain onPress={() => fold('tree')}>
-            <Text bold>{view.tree ? '▾' : '▸'} tree</Text>
-            <Text dimColor> alt+k</Text>
-          </Button>
-        </Box>
+        {isFocus ? (
+          <Box justifyContent="space-between">
+            <Box gap={2}>
+              <Text color="claude" bold>
+                {pathTo(loom, active.id)}
+              </Text>
+              <Text dimColor>{placeOf(loom, active.id)}</Text>
+            </Box>
+            <Button key="unfocus" plain dimColor onPress={() => toggleFocus($)}>
+              alt+s all
+            </Button>
+          </Box>
+        ) : (
+          <Box justifyContent="space-between">
+            <Button key="fold-text" plain onPress={() => fold('text')}>
+              <Text bold>{view.text ? '▾' : '▸'} text</Text>
+              <Text dimColor> alt+l</Text>
+            </Button>
+            <Text color="claude" wrap="truncate-start">
+              {pathTo(loom, loom.active)}
+            </Text>
+            <Button key="fold-tree" plain onPress={() => fold('tree')}>
+              <Text bold>{view.tree ? '▾' : '▸'} tree</Text>
+              <Text dimColor> alt+k</Text>
+            </Button>
+          </Box>
+        )}
         {isTreeAlone && (
           <Box flexDirection="column" overflowY="scroll">
             {tree}
           </Box>
         )}
-        {view.tree && view.text && !isSplit && tree}
-        {view.text && text}
+        {!isFocus && view.tree && view.text && !isSplit && tree}
+        {(isFocus || view.text) && text}
         {active && (
           <Box flexDirection="column" marginTop={1}>
             <Input
@@ -552,7 +636,11 @@ export const register: Register = on => {
               <Button key="drop" plain dimColor onPress={() => drop($, active.id)}>
                 alt+x drop
               </Button>
-              <Text dimColor>· alt+j branch · ↑↓ switch</Text>
+              <Text dimColor>·</Text>
+              <Button key="brief" plain dimColor onPress={() => toggleBrief($)}>
+                {`alt+v brief: ${brief ? 'on' : 'off'}`}
+              </Button>
+              {hints !== '' && <Text dimColor>{hints}</Text>}
             </Box>
           </Box>
         )}

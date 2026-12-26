@@ -11,6 +11,7 @@ import {
   ownerOf,
   patch,
   pathTo,
+  placeOf,
   pointedAt,
   transcript,
   waiting,
@@ -136,4 +137,21 @@ test('what a failed question pointed at rides on the next', async () => {
   let loom = grow(EMPTY, null, '')
   loom = add(loom, 'a', { ...open('see ~z'), status: 'failed', carried: ['Z said'] }, open('again'))
   expect(JSON.stringify(messagesFor(loom, 'a')).includes('Z said')).toBe(true)
+})
+
+test('with brief off, only the passage and the question are sent', async () => {
+  let loom = add(grow(EMPTY, null, 'the passage'), 'a', open('why?'))
+  expect(messagesFor(loom, 'a', false)[0]!.content[0]!.text).toBe(
+    'On this passage:\n"""\nthe passage\n"""\n\nwhy?',
+  )
+  loom = add(grow(EMPTY, null, ''), 'a', open('why?'))
+  expect(messagesFor(loom, 'a', false)[0]!.content[0]!.text).toBe('why?')
+  expect(messagesFor(loom, 'a')[0]!.content[0]!.text.includes('ONE short')).toBe(true)
+})
+
+test('focus names the neighbours still open', async () => {
+  let loom = grow(grow(grow(EMPTY, null, ''), null, ''), 'b', '')
+  loom = close(grow(loom, 'b', ''), 'd', 'dropped')
+  expect(placeOf(loom, 'b')).toBe('2 of 2 off main · below: ~c')
+  expect(placeOf(loom, 'c')).toBe('1 of 1 off ~b')
 })

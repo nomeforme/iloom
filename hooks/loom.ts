@@ -199,6 +199,22 @@ export const pathTo = (loom: Loom, id: string | null): string => {
   return ['main', ...steps].join(' › ')
 }
 
+/** Where a branch stands among its neighbours: `2 of 3 off ~a · below: ~e`. */
+export const placeOf = (loom: Loom, id: string): string => {
+  const open = walk(loom).map(w => w.branch)
+  const b = open.find(x => x.id === id)
+  if (!b) return ''
+  const beside = open.filter(x => x.parent === b.parent)
+  const below = open.filter(x => x.parent === id).map(x => `~${x.id}`)
+
+  return [
+    `${beside.indexOf(b) + 1} of ${beside.length} off ${b.parent ? `~${b.parent}` : 'main'}`,
+    below.length > 0 && `below: ${below.join(' ')}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 /** The open branches a text points at as `~a`; a path such as `~/x` is none. */
 export const pointedAt = (loom: Loom, text: string): string[] => {
   const open = walk(loom).map(w => w.branch.id)
@@ -220,8 +236,9 @@ type Message = {
 /**
  * What follows the main conversation in a branch's request: each ancestor up
  * to where the next one forked, then the branch, ending on its open question.
+ * Not `brief`, it says nothing at all about how to answer.
  */
-export const messagesFor = (loom: Loom, id: string): Message[] => {
+export const messagesFor = (loom: Loom, id: string, brief = true): Message[] => {
   const line: Branch[] = []
   for (let b = find(loom, id); b; b = find(loom, b.parent)) line.unshift(b)
 
@@ -246,7 +263,7 @@ export const messagesFor = (loom: Loom, id: string): Message[] => {
       ]
       say(
         'user',
-        [out.length === 0 && RULES, opening, ...brought, t.q]
+        [brief && out.length === 0 && RULES, opening, ...brought, t.q]
           .filter(Boolean)
           .join('\n\n'),
       )

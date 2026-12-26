@@ -21,7 +21,7 @@ On a line, every side question pushes the main work further away, so you either 
 - **A question starts from a passage.** Highlight the words you mean instead of describing them.
 - **A branch knows what main knows.** It sees the whole conversation, not a summary, plus the branches it grew from.
 - **Branches run in parallel.** Ask several at once while Claude keeps working in the main thread.
-- **Answers are one sentence.** If you want more, ask again or branch again.
+- **Answers are one sentence.** If you want more, ask again or branch again. Or press `alt+v` to lift the limit.
 - **You decide what comes back.** Merge a branch and Claude reads it as background. Drop it and only its letter is passed on.
 
 When the last branch closes, so does the pane, and you are back in plain Claude Code.
@@ -55,7 +55,9 @@ It uses the Claude Code login you already have. Highlighting needs the fullscree
 | `↑` `↓`, or click | switch branch |
 | `alt+m` | merge into the parent; a top-level branch merges into main |
 | `alt+x` | drop, along with any branches under it |
+| `alt+s` | solo: only the current branch, with its path and place in the tree |
 | `alt+k`, `alt+l` | fold the tree, fold the text |
+| `alt+v` | brief on (default): branches are told to answer in one sentence. Off: no extra instructions are sent at all. Stays as you set it, across sessions |
 | `~a` in any question or prompt | point at another branch without closing it |
 | `/loom` | go back to the pane |
 | `/loom merge`, `/loom drop` | close every branch at once |
@@ -66,13 +68,13 @@ It uses the Claude Code login you already have. Highlighting needs the fullscree
 - **Usage:** each question resends the main conversation, normally read from the prompt cache, and counts towards your usage. Branches use the main conversation's model.
 - **No tools:** a branch answers from what is already in the conversation. It can't read files or run commands.
 - **Lifetime:** branches last as long as the session. `/clear` removes them.
-- **Limits:** there is no cap on depth or number. Claude Code limits the pane's width, so in a small terminal fold one side.
+- **Limits:** there is no cap on depth or number. Claude Code limits the sidebar to 45% of the terminal; drag its edge to resize it. Or press `tab` to leave the text field, then `ctrl+x ←` or `ctrl+x →`; `shift+tab` goes back.
 
 ## How it works
 
 iloom is a Claude Code plugin made of one hooks module, with no dependencies.
 
-- [`hooks/loom.ts`](hooks/loom.ts) is the tree as plain data: growing, closing, what a branch sends, and what a merge says. The one-sentence style is the `RULES` text.
+- [`hooks/loom.ts`](hooks/loom.ts) is the tree as plain data: growing, closing, what a branch sends, and what a merge says. What `brief` adds is the `RULES` text.
 - [`hooks/register.tsx`](hooks/register.tsx) connects it to Claude Code: keys, commands, the pane and streaming.
 
 To work on it, clone the repo and run `bin/iloom`, which starts `claude` with this folder loaded and takes any `claude` flag.
